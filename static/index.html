@@ -21,6 +21,7 @@
       <a class="nav-item active" data-view="dashboard">📊 대시보드</a>
       <a class="nav-item" data-view="interfaces">🔌 인터페이스</a>
       <a class="nav-item" data-view="rules">📜 룰 관리</a>
+      <a class="nav-item" data-view="objects">📦 객체 (그룹·Alias)</a>
       <a class="nav-item" data-view="nat">🔁 NAT</a>
       <a class="nav-item" data-view="conntrack">🔗 Stateful (연결추적)</a>
       <a class="nav-item" data-view="activity">📈 로그 · 활동</a>
@@ -79,8 +80,8 @@
                 <select name="chain"><option value="input">input (fw 자신)</option>
                   <option value="forward">forward (통과)</option>
                   <option value="output">output (나가는)</option></select></label>
-              <label>출발지 IP/대역 (saddr)<input name="saddr" placeholder="예: 10.20.30.202 또는 10.20.31.0/24"></label>
-              <label>목적지 IP/대역 (daddr)<input name="daddr" placeholder="예: 10.20.30.250"></label>
+              <label>출발지 IP/대역 (saddr)<input name="saddr" placeholder="예: 10.20.30.202 · 10.20.31.0/24 · @blocklist(그룹)"></label>
+              <label>목적지 IP/대역 (daddr)<input name="daddr" placeholder="예: 10.20.30.250 · @badhosts(그룹)"></label>
               <div class="row">
                 <label>프로토콜
                   <select name="proto"><option value="">(없음)</option><option value="tcp">tcp</option>
@@ -125,6 +126,35 @@
             <span class="tag" id="reset-counters" role="button">카운터 리셋</span></div>
           <div class="panel-b" id="ruleset-view">불러오는 중…</div>
         </div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-objects">
+      <div class="grid2">
+        <div class="panel">
+          <div class="panel-h">객체(그룹·Alias) 만들기 <span class="tag">여러 IP/포트를 묶어 룰에서 @이름 으로 재사용</span></div>
+          <div class="panel-b">
+            <p class="note">상용 방화벽의 <b>주소 객체 / 주소 그룹 / Alias</b> 에 해당한다. nftables 에서는
+              <b>named set</b> 으로 만든다. 여러 악성 IP 를 한 그룹으로 묶어두면, 룰마다 IP 를 나열하지 않고
+              <code>@그룹이름</code> 한 번으로 참조한다. 그룹에 IP 를 추가/삭제하면 그 그룹을 쓰는 모든 룰에 즉시 반영된다.</p>
+            <form id="obj-form" class="form">
+              <label>그룹 이름<input name="name" placeholder="예: blocklist (영문/숫자/_, 첫 글자 영문)"></label>
+              <label>종류
+                <select name="type"><option value="ipv4_addr">IP 주소 그룹</option>
+                  <option value="inet_service">포트 그룹</option></select></label>
+              <label>구성원 (쉼표/공백 구분)<input name="elements" placeholder="예: 10.20.30.202, 10.20.30.250"></label>
+              <div class="btns">
+                <button type="button" class="btn" id="obj-preview">① 명령 미리보기</button>
+                <button type="button" class="btn btn-primary" id="obj-apply" disabled>② 적용</button>
+              </div>
+            </form>
+            <div class="cmdbox" id="obj-cmd">여기에 생성될 <code>nft add set</code> / <code>nft add element</code> 명령이 표시됩니다.</div>
+            <div class="result" id="obj-result"></div>
+            <p class="note">만든 그룹은 <b>룰 관리</b> 의 출발지/목적지에 <code>@그룹이름</code> 으로 사용 (예: 출발지 = <code>@blocklist</code>).</p>
+          </div>
+        </div>
+        <div class="panel"><div class="panel-h">현재 객체(그룹) 목록</div>
+          <div class="panel-b" id="obj-list">불러오는 중…</div></div>
       </div>
     </section>
 

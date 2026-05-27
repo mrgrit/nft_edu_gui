@@ -23,15 +23,16 @@ function formData(form) {
 }
 
 const TITLES = { dashboard: '대시보드', interfaces: '인터페이스', rules: '룰 관리',
-  nat: 'NAT', conntrack: 'Stateful · 연결추적', activity: '로그 · 활동',
-  siem: 'SIEM 연동', scenarios: '침해대응 훈련' };
+  objects: '객체 (그룹·Alias)', nat: 'NAT', conntrack: 'Stateful · 연결추적',
+  activity: '로그 · 활동', siem: 'SIEM 연동', scenarios: '침해대응 훈련' };
 
 function switchView(v) {
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === v));
   $$('.view').forEach(s => s.classList.toggle('hidden', s.id !== 'view-' + v));
   $('#view-title').textContent = TITLES[v] || v;
-  const loaders = { interfaces: loadInterfaces, rules: loadRuleset, nat: loadNat,
-    conntrack: loadConntrack, activity: loadActivity, siem: loadSiem, scenarios: loadScenarios };
+  const loaders = { interfaces: loadInterfaces, rules: loadRuleset, objects: loadObjects,
+    nat: loadNat, conntrack: loadConntrack, activity: loadActivity, siem: loadSiem,
+    scenarios: loadScenarios };
   if (loaders[v]) loaders[v]();
 }
 
@@ -126,6 +127,58 @@ function bindRuleForm() {
 async function resetCounters() {
   const r = await postJSON('/api/counters/reset', {});
   toast(r.ok ? '카운터 리셋됨' : '리셋 실패'); loadRuleset(); loadActivity();
+}
+
+// ───────── objects (named sets / alias / group) ─────────
+let lastObjCmds = null;
+function bindObjForm() {
+  const form = $('#obj-form');
+  $('#obj-preview').onclick = async () => {
+    const r = await postJSON('/api/object/preview', formData(form));
+    if (r.commands) { lastObjCmds = r; $('#obj-cmd').textContent = r.commands; $('#obj-apply').disabled = false; }
+    else { $('#obj-cmd').textContent = '오류: ' + (r.error || ''); $('#obj-apply').disabled = true; }
+    $('#obj-result').innerHTML = '';
+  };
+  $('#obj-apply').onclick = async () => {
+    if (!lastObjCmds) return;
+    const r = await postJSON('/api/object/apply', { create: lastObjCmds.create, element: lastObjCmds.element });
+    $('#obj-result').innerHTML = r.ok ? `<span class="ok">✔ 그룹 생성됨</span>`
+      : `<span class="err">✘ ${esc(r.error || '')}</span>`;
+    if (r.ok) { toast('객체(그룹) 생성됨'); }
+    $('#obj-apply').disabled = true; loadObjects();
+  };
+}
+async function loadObjects() {
+  const d = await getJSON('/api/objects');
+  const objs = d.objects || [];
+  $('#obj-list').innerHTML = objs.map(o => `
+    <div class="chain-block">
+      <div class="chain-head"><b>@${esc(o.name)}</b>
+        <span style="color:#60a5fa">${esc(o.type_label || o.type)}</span>
+        <span class="del" data-del="${esc(o.name)}" style="margin-left:auto">그룹 삭제</span></div>
+      <div class="rrow"><span class="matchers">${(o.elements || []).map(e => `<code>${esc(e)}</code>`).join(' ') || '<span class="cnt">(빈 그룹)</span>'}</span></div>
+      <div class="rrow">
+        <input class="obj-el" data-name="${esc(o.name)}" placeholder="구성원 (쉼표 구분)"
+          style="flex:1;background:#0a0e13;border:1px solid #1e2733;border-radius:6px;padding:6px 9px;color:#d7e0ea;font-family:inherit;font-size:12px">
+        <span class="del" data-add="${esc(o.name)}" style="color:#34d399;border-color:#0e2a18">+ 추가</span>
+        <span class="del" data-rm="${esc(o.name)}">− 삭제</span>
+      </div>
+    </div>`).join('') || '<p class="note">아직 만든 그룹이 없습니다. 왼쪽에서 만들어 보세요.</p>';
+  const host = $('#obj-list');
+  $$('.del[data-del]', host).forEach(b => b.onclick = async () => {
+    if (!confirm('그룹 @' + b.dataset.del + ' 삭제? (이 그룹을 쓰는 룰이 있으면 먼저 룰을 지워야 함)')) return;
+    const r = await postJSON('/api/object/delete', { name: b.dataset.del });
+    toast(r.ok ? '그룹 삭제됨' : (r.error || '삭제 실패')); loadObjects();
+  });
+  const elemAction = async (name, action) => {
+    const inp = host.querySelector('.obj-el[data-name="' + name + '"]');
+    const els = inp ? inp.value.trim() : '';
+    if (!els) { toast('구성원을 입력하세요'); return; }
+    const r = await postJSON('/api/object/element', { name, elements: els, action });
+    toast(r.ok ? (action === 'add' ? '구성원 추가됨' : '구성원 삭제됨') : (r.result?.stderr || '실패')); loadObjects();
+  };
+  $$('.del[data-add]', host).forEach(b => b.onclick = () => elemAction(b.dataset.add, 'add'));
+  $$('.del[data-rm]', host).forEach(b => b.onclick = () => elemAction(b.dataset.rm, 'delete'));
 }
 
 // ───────── NAT ─────────
@@ -243,6 +296,6 @@ async function loadScenarios() {
 $$('.nav-item').forEach(n => n.onclick = () => switchView(n.dataset.view));
 $('#btn-refresh').onclick = () => { loadStatus(); const v = $('.nav-item.active').dataset.view;
   switchView(v); toast('새로고침'); };
-bindRuleForm(); bindNatForm();
+bindRuleForm(); bindNatForm(); bindObjForm();
 loadStatus();
 setInterval(() => { if ($('.nav-item.active').dataset.view === 'dashboard') loadStatus(); }, 8000);

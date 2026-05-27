@@ -247,9 +247,9 @@ def build_filter_cmd(p):
     if p.get("oif"):
         parts.append('oifname "%s"' % _safe(p["oif"]))
     if p.get("saddr"):
-        parts.append("ip saddr %s" % _safe_addr(p["saddr"]))
+        parts.append("ip saddr %s" % _addr_or_set(p["saddr"]))
     if p.get("daddr"):
-        parts.append("ip daddr %s" % _safe_addr(p["daddr"]))
+        parts.append("ip daddr %s" % _addr_or_set(p["daddr"]))
     proto = p.get("proto", "")
     if proto in ("tcp", "udp"):
         if p.get("dport"):
@@ -342,6 +342,125 @@ def _safe_rate(s):
     if not _RATE_RE.match(s):
         raise ValueError("rate 형식 오류 (예: 5/minute): %r" % s)
     return s
+
+
+# ── 객체(Object/Alias/그룹) = nftables named set ──
+_SETNAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
+SET_TYPES = {"ipv4_addr": "IP 주소 그룹", "inet_service": "포트 그룹"}
+
+
+def _safe_setname(s):
+    s = str(s).strip()
+    if not _SETNAME_RE.match(s):
+        raise ValueError("그룹 이름은 영문/숫자/_ 만 (첫 글자 영문/_), 최대 32자: %r" % s)
+    return s
+
+
+def _addr_or_set(s):
+    """주소 또는 @그룹이름. 룰에서 saddr/daddr 에 그룹 참조 허용."""
+    s = str(s).strip()
+    if s.startswith("@"):
+        return "@" + _safe_setname(s[1:])
+    return _safe_addr(s)
+
+
+def _safe_elements(s, typ):
+    items = [x for x in re.split(r"[ ,]+", str(s)) if x]
+    out = []
+    for it in items:
+        out.append(_safe_addr(it) if typ == "ipv4_addr" else _safe_port(it))
+    if not out:
+        raise ValueError("구성원(elements)이 비어 있습니다")
+    return out
+
+
+def build_set_cmds(p):
+    """폼 → named set 생성/구성원 추가 명령 (실행 X)."""
+    name = _safe_setname(p.get("name", ""))
+    typ = p.get("type", "ipv4_addr")
+    if typ not in SET_TYPES:
+        raise ValueError("종류는 ipv4_addr / inet_service")
+    elems = _safe_elements(p.get("elements", ""), typ)
+    create = "nft add set inet six_filter %s { type %s ; }" % (name, typ)
+    element = "nft add element inet six_filter %s { %s }" % (name, ", ".join(elems))
+    return {"create": create, "element": element, "commands": create + "\n" + element}
+
+
+def objects_model():
+    data = nft_json()
+    if "error" in data:
+        return {"error": data["error"], "objects": []}
+    out = []
+    for i in data.get("nftables", []):
+        if "set" in i:
+            s = i["set"]
+            if (s.get("family"), s.get("table")) in ALLOWED_TABLES:
+                elem = s.get("elem") or []
+                vals = [e if isinstance(e, str) else json.dumps(e, ensure_ascii=False) for e in elem]
+                out.append({"name": s.get("name"), "family": s.get("family"),
+                            "table": s.get("table"), "type": s.get("type"),
+                            "type_label": SET_TYPES.get(s.get("type"), s.get("type")),
+                            "elements": vals})
+    return {"objects": out}
+
+
+def _set_type_of(name):
+    for o in objects_model().get("objects", []):
+        if o["name"] == name:
+            return o["type"]
+    return None
+
+
+def apply_set(create, element):
+    ok, why = _is_allowed_obj(create)
+    if not ok:
+        return {"ok": False, "error": why}
+    r1 = run(create)
+    if r1["rc"] != 0:
+        return {"ok": False, "error": "set 생성 실패: " + r1["stderr"].strip(), "objects": objects_model()}
+    r2 = {"rc": 0, "stderr": ""}
+    if element:
+        ok2, why2 = _is_allowed_obj(element)
+        if not ok2:
+            return {"ok": False, "error": why2}
+        r2 = run(element)
+    log_event("object_apply", {"create": create, "element": element, "rc": r2["rc"]})
+    return {"ok": r2["rc"] == 0, "result": {"create": r1, "element": r2}, "objects": objects_model()}
+
+
+def object_element(name, elements, action):
+    name = _safe_setname(name)
+    typ = _set_type_of(name)
+    if not typ:
+        return {"ok": False, "error": "그룹 %s 없음" % name}
+    elems = _safe_elements(elements, typ)
+    verb = "add" if action == "add" else "delete"
+    cmd = "nft %s element inet six_filter %s { %s }" % (verb, name, ", ".join(elems))
+    r = run(cmd)
+    log_event("object_element", {"command": cmd, "rc": r["rc"]})
+    return {"ok": r["rc"] == 0, "result": r, "objects": objects_model()}
+
+
+def delete_set(name):
+    name = _safe_setname(name)
+    cmd = "nft delete set inet six_filter %s" % name
+    r = run(cmd)
+    log_event("object_delete", {"name": name, "rc": r["rc"]})
+    if r["rc"] != 0:
+        return {"ok": False, "error": "삭제 실패(룰이 이 그룹을 참조 중이면 먼저 룰을 지우세요): "
+                + r["stderr"].strip(), "objects": objects_model()}
+    return {"ok": True, "objects": objects_model()}
+
+
+def _is_allowed_obj(cmd):
+    toks = shlex.split(cmd)
+    if len(toks) < 5 or toks[0] != "nft" or toks[1] not in ("add", "delete"):
+        return False, "add/delete set|element 만 허용"
+    if toks[2] not in ("set", "element"):
+        return False, "set/element 명령이 아님"
+    if (toks[3], toks[4]) not in ALLOWED_TABLES:
+        return False, "%s %s 는 변경 불가 (six_filter/six_nat 만)" % (toks[3], toks[4])
+    return True, ""
 
 
 def _is_allowed_apply(cmd):
@@ -521,7 +640,9 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_static(self, path):
         if path in ("/", ""):
             path = "/index.html"
-        safe = os.path.normpath(path).lstrip("/")
+        # /static/<f> URL → STATIC/<f> (STATIC 이 이미 .../static 이므로 접두어 제거)
+        rel = path[len("/static/"):] if path.startswith("/static/") else path.lstrip("/")
+        safe = os.path.normpath(rel)
         full = os.path.join(STATIC, safe)
         if not full.startswith(STATIC) or not os.path.isfile(full):
             return self._send(404, {"error": "not found"})
@@ -555,6 +676,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, m)
             if path == "/api/conntrack":
                 return self._send(200, conntrack())
+            if path == "/api/objects":
+                return self._send(200, objects_model())
             if path == "/api/events":
                 n = int(q.get("n", ["100"])[0])
                 lines = []
@@ -604,6 +727,15 @@ class Handler(BaseHTTPRequestHandler):
                 log_event("delete", {"command": cmd, "rc": r["rc"]})
                 return self._send(200, {"ok": r["rc"] == 0, "result": r,
                                         "ruleset": ruleset_model()})
+            if path == "/api/object/preview":
+                return self._send(200, build_set_cmds(b))
+            if path == "/api/object/apply":
+                return self._send(200, apply_set(b.get("create", ""), b.get("element", "")))
+            if path == "/api/object/element":
+                return self._send(200, object_element(b.get("name"), b.get("elements", ""),
+                                                       b.get("action", "add")))
+            if path == "/api/object/delete":
+                return self._send(200, delete_set(b.get("name", "")))
             if path == "/api/counters/reset":
                 r1 = run(["nft", "reset", "counters", "table", "inet", "six_filter"])
                 r2 = run(["nft", "reset", "counters", "table", "ip", "six_nat"])

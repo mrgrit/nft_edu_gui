@@ -121,6 +121,18 @@
       "hint": "컨테이너에서는 nft 의 native log 가 파일로 남지 않지만, '카운터(packets)'는 룰이 실제로 트래픽을 막았는지 보여주는 가장 확실한 증거다. 검증 전에 반드시 공격을 재현(트래픽 발생)해야 카운터가 0보다 커진다.",
       "learn": "log 액션 문법 · 카운터 기반 효과 측정(packets>0) · '증거 기반' 차단 확인 · SIEM 연동으로 가는 다리",
       "check": {"type": "counter_gt", "match": "ip saddr 10\\.20\\.30\\.202 .*drop", "gt": 0}
+    },
+    {
+      "id": "fw-s11",
+      "title": "악성 IP 그룹(객체·Alias)으로 한 번에 차단",
+      "level": "응용",
+      "situation": "CTI(위협 인텔)에서 악성 IP 가 여러 개 식별됐다. 룰마다 IP 를 하나하나 나열하면 관리가 어렵다. 여러 IP 를 '그룹(객체)' 하나로 묶고, 룰은 그 그룹을 참조하게 만들면 — 새 악성 IP 가 늘어도 그룹에만 추가하면 모든 룰에 즉시 반영된다.",
+      "attack": "공격자(그룹 구성원 중 하나):  for i in $(seq 1 30); do curl -s -m1 http://10.20.30.1/ >/dev/null; done",
+      "task": "① '객체' 화면에서 IP 주소 그룹 `blocklist` 를 만들고 구성원 10.20.30.202, 10.20.30.250 을 넣는다. ② '룰 관리' 에서 forward 체인에 출발지 `@blocklist` 를 drop 하는 룰을 top 에 만든다.",
+      "build": "객체: 이름=blocklist · 종류=IP 주소 그룹 · 구성원=10.20.30.202, 10.20.30.250   /   룰: 체인=forward · 출발지(saddr)=@blocklist · 동작=drop · 위치=top",
+      "hint": "상용 방화벽의 '주소 객체/주소 그룹/Alias' 와 같은 개념 = nftables named set. 룰에서 @그룹이름 으로 참조한다. 정책 변경 시 룰은 그대로 두고 그룹 구성원만 추가/삭제하면 된다(운영 효율 + 일관성).",
+      "learn": "named set(객체/Alias/그룹) · @참조 · 재사용성 · 그룹 1곳 수정 → 모든 룰 반영",
+      "check": {"type": "rule_match", "require": ["set blocklist", "ip saddr @blocklist .*drop"]}
     }
   ]
 }
