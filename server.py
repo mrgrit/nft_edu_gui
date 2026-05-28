@@ -748,6 +748,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, siem_disable())
             if path == "/api/scenario/check":
                 return self._send(200, check_scenario(b.get("id")))
+            if path == "/api/cleanup":
+                # 운영 SOP — 임시 룰 정리. 두 사용자 테이블의 모든 chain 을 flush 하고
+                # 사용자 set 을 삭제한다. table/chain 정의(hook) 는 보존한다.
+                actions = []
+                for fam, tbl in (("inet", "six_filter"), ("ip", "six_nat")):
+                    ls = run(["nft", "-j", "list", "table", fam, tbl])
+                    try:
+                        data = json.loads(ls["stdout"]) if ls["rc"] == 0 else {"nftables": []}
+                    except Exception:
+                        data = {"nftables": []}
+                    for entry in data.get("nftables", []):
+                        ch = entry.get("chain")
+                        if ch and ch.get("table") == tbl and ch.get("family") == fam:
+                            r = run(["nft", "flush", "chain", fam, tbl, ch["name"]])
+                            actions.append({"flush_chain": "%s/%s/%s" % (fam, tbl, ch["name"]),
+                                            "rc": r["rc"]})
+                        st = entry.get("set")
+                        if st and st.get("table") == tbl and st.get("family") == fam:
+                            r = run(["nft", "delete", "set", fam, tbl, st["name"]])
+                            actions.append({"delete_set": "%s/%s/%s" % (fam, tbl, st["name"]),
+                                            "rc": r["rc"]})
+                log_event("cleanup", {"actions": len(actions)})
+                return self._send(200, {"ok": True, "status": "cleaned",
+                                         "actions": actions, "count": len(actions)})
             return self._send(404, {"error": "unknown endpoint"})
         except ValueError as e:
             return self._send(400, {"ok": False, "error": str(e)})
