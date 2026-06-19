@@ -1,4 +1,6 @@
 # nft_edu_gui — 방화벽(nftables) 교육용 GUI
+<img width="1638" height="1193" alt="image" src="https://github.com/user-attachments/assets/7a60fb74-5f18-40d7-a12e-21d4f74209d7" />
+<img width="1657" height="1207" alt="image" src="https://github.com/user-attachments/assets/76ad8118-f8db-41a5-8f89-96185422a049" />
 
 보안시스템을 처음 다루는 학생이 **방화벽(nftables)** 을 장비형 웹 콘솔로 배우도록 만든
 교육용 도구다. 6v6 secuops-easy 특강(W2 방화벽)에서 사용한다.
